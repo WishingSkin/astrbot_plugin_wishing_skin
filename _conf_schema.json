@@ -1,0 +1,48 @@
+{
+  "site_url": {
+    "description": "WishingSkin 站点地址",
+    "type": "string",
+    "default": "",
+    "obvious_hint": true,
+    "hint": "填写你的 WishingSkin 站点根地址（不含末尾斜杠），例如 https://skin.example.com；Docker 同网段可填 http://wishingskin:8080，宿主机本地调试可填 http://127.0.0.1:8080。"
+  },
+  "bot_api_secret": {
+    "description": "机器人接口鉴权密钥 (bot_api_secret)",
+    "type": "string",
+    "default": "",
+    "secret": true,
+    "obvious_hint": true,
+    "hint": "必须与 WishingSkin 后台「插件管理 → 群聊机器人桥接」中的 bot_api_secret 完全一致；该字段会在 WebUI 中掩码显示且不会写入日志。"
+  },
+  "plugin_id": {
+    "description": "桥接插件 ID",
+    "type": "string",
+    "default": "wishingskin.bot-bridge",
+    "hint": "默认无需修改，仅在自定义部署的插件 ID 不同时调整。"
+  },
+  "request_timeout": {
+    "description": "HTTP 请求超时时间（秒）",
+    "type": "int",
+    "default": 15,
+    "hint": "建议 5–60 秒之间；拉取渲染图也会沿用此超时设置。"
+  },
+  "send_render_image": {
+    "description": "发送角色立绘图片",
+    "type": "bool",
+    "default": true,
+    "hint": "开启后 /ws render 会尝试拉取 PNG 渲染图并直接发送到聊天；关闭或拉取失败时自动退回纯文本链接。"
+  },
+  "default_render_view": {
+    "description": "默认立绘视角",
+    "type": "string",
+    "default": "full",
+    "options": ["full", "head"],
+    "hint": "full 为全身 3D 立绘，head 为头像。用户也可在指令中临时指定 /ws render 角色名 head。"
+  },
+  "allow_private_render_fetch": {
+    "description": "允许从非同源内网地址拉取渲染图",
+    "type": "bool",
+    "default": false,
+    "hint": "默认仅允许拉取与 site_url 同源的渲染图，以及公网地址。若渲染图地址指向另一个局域网/容器内网服务，请显式开启；链路本地与云元数据地址（如 169.254.169.254）始终被拦截。"
+  }
+}
