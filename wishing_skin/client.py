@@ -98,10 +98,14 @@ def resolve_render_url(site_url: str, raw_url: str | None) -> str:
     return ""
 
 
+_CGNAT_NETWORK = ipaddress.ip_network("100.64.0.0/10")
+_CLOUD_METADATA_IPS = frozenset({ipaddress.ip_address("100.100.100.200")})
+
+
 def _is_always_blocked_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
         addr = addr.ipv4_mapped
-    return addr.is_link_local or addr.is_multicast or addr.is_unspecified
+    return addr.is_link_local or addr.is_multicast or addr.is_unspecified or addr in _CLOUD_METADATA_IPS
 
 
 def _is_non_public_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -114,6 +118,8 @@ def _is_non_public_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
         or addr.is_multicast
         or addr.is_unspecified
         or addr.is_reserved
+        or (isinstance(addr, ipaddress.IPv4Address) and addr in _CGNAT_NETWORK)
+        or not addr.is_global
     )
 
 
@@ -187,6 +193,23 @@ def _check_resolved_ips(host: str, port: int, *, allow_private: bool) -> None:
                 MSG_RENDER_FETCH_FAILED,
                 detail=f"blocked non-public render IP {ip_addr} (allow_private_render_fetch=false)",
             )
+
+
+async def _read_aiohttp_limited(
+    content: Any,
+    limit: int,
+    *,
+    error_message: str,
+    detail_label: str,
+    status: int = 0,
+) -> bytes:
+    """Read an aiohttp StreamReader chunk by chunk, rejecting payloads over limit."""
+    buf = bytearray()
+    async for chunk in content.iter_chunked(65536):
+        buf.extend(chunk)
+        if len(buf) > limit:
+            raise BridgeError(error_message, detail=detail_label, status=status)
+    return bytes(buf)
 
 
 class BridgeClient:
@@ -319,30 +342,39 @@ class BridgeClient:
         return body
 
     async def _aiohttp_post_json(self, session: Any, url: str, payload: dict[str, Any]) -> tuple[int, bytes]:
+        timeout = aiohttp.ClientTimeout(total=self._settings.request_timeout)
         async with session.post(
             url,
             json=payload,
             headers={"Accept": "application/json"},
             allow_redirects=False,
+            timeout=timeout,
         ) as resp:
             if 300 <= resp.status < 400:
                 raise BridgeError(MSG_BAD_CONFIG, detail=f"blocked redirect HTTP {resp.status}", status=resp.status)
-            body = await resp.content.read(MAX_COMMAND_RESPONSE_BYTES + 1)
-            if len(body) > MAX_COMMAND_RESPONSE_BYTES:
-                raise BridgeError(MSG_BAD_RESPONSE, detail="command response exceeded size limit", status=resp.status)
+            body = await _read_aiohttp_limited(
+                resp.content,
+                MAX_COMMAND_RESPONSE_BYTES,
+                error_message=MSG_BAD_RESPONSE,
+                detail_label="command response exceeded size limit",
+                status=resp.status,
+            )
             return resp.status, body
 
     async def _aiohttp_get_bytes(self, session: Any, url: str, limit: int) -> tuple[int, str, bytes]:
-        async with session.get(url, allow_redirects=False) as resp:
+        timeout = aiohttp.ClientTimeout(total=self._settings.request_timeout)
+        async with session.get(url, allow_redirects=False, timeout=timeout) as resp:
             if 300 <= resp.status < 400:
                 raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"blocked render redirect HTTP {resp.status}", status=resp.status)
             ctype = resp.headers.get("Content-Type", "")
-            buf = bytearray()
-            async for chunk in resp.content.iter_chunked(65536):
-                buf.extend(chunk)
-                if len(buf) > limit:
-                    raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="render image exceeded 8 MiB limit")
-            return resp.status, ctype, bytes(buf)
+            body = await _read_aiohttp_limited(
+                resp.content,
+                limit,
+                error_message=MSG_RENDER_FETCH_FAILED,
+                detail_label="render image exceeded 8 MiB limit",
+                status=resp.status,
+            )
+            return resp.status, ctype, body
 
     def _urllib_post_json(self, url: str, payload: dict[str, Any]) -> tuple[int, bytes]:
         req = Request(

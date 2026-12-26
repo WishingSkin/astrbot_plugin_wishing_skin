@@ -25,7 +25,7 @@ from wishing_skin.client import (  # noqa: E402
     redact_secret,
     resolve_render_url,
 )
-from wishing_skin.commands import format_help_text, normalize_bind_code, parse_render_args  # noqa: E402
+from wishing_skin.commands import CODE_RE, format_help_text, normalize_bind_code, parse_render_args  # noqa: E402
 from wishing_skin.config import parse_settings  # noqa: E402
 from wishing_skin.platform import map_platform_name  # noqa: E402
 
@@ -178,7 +178,20 @@ class ConfigAndCommandTests(unittest.TestCase):
 
     def test_command_helpers(self):
         self.assertEqual(normalize_bind_code("abcd2345"), "ABCD2345")
-        self.assertIsNone(normalize_bind_code("ab!"))
+        self.assertEqual(normalize_bind_code("  hjkmnP92 "), "HJKMNP92")
+        for bad_code in (
+            "ab!",
+            "ABCD234",      # 7 chars
+            "ABCD23456",    # 9 chars
+            "ABCD0234",     # contains 0
+            "ABCD1234",     # contains 1
+            "ABCDI234",     # contains I
+            "ABCDO234",     # contains O
+            "ABCD\n2345",   # embedded newline
+            "ＡＢＣＤ２３４５",  # fullwidth non-ASCII
+        ):
+            self.assertIsNone(normalize_bind_code(bad_code), msg=f"expected invalid bind code: {bad_code!r}")
+        self.assertIsNone(CODE_RE.fullmatch("ABCD2345\n"))
         parsed, err = parse_render_args("Steve_01", "头像")
         self.assertIsNone(err)
         self.assertEqual(parsed.char_name, "Steve_01")
@@ -203,6 +216,9 @@ class ConfigAndCommandTests(unittest.TestCase):
             "http://127.0.0.1:8098/api/plugins/wishingskin.render-card/body?name=Steve",
             "http://localhost:8098/body",
             "http://10.0.0.1/body",
+            "http://100.64.0.1/body",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://[::ffff:100.100.100.200]/latest/meta-data/",
             "http://wishingskin:8080/body",
             "http://[::1]:8098/body",
             "http://skin.local/body",
@@ -331,21 +347,114 @@ class BridgeClientTests(unittest.IsolatedAsyncioTestCase):
             for forbidden in ("127.0.0.1", "allow_private_render_fetch", "404"):
                 self.assertNotIn(forbidden, ctx_priv.exception.user_message)
 
-            # Link-local metadata always blocked even when allow_private_render_fetch is True.
+            # Link-local and cloud metadata (including IPv4-mapped IPv6) always blocked even when allow_private_render_fetch is True.
             priv_client = BridgeClient(parse_settings({
                 "site_url": self.base_url,
                 "bot_api_secret": _BridgeHandler.secret,
                 "allow_private_render_fetch": True,
             }))
             try:
-                with self.assertRaises(BridgeError) as ctx_meta:
-                    await priv_client.fetch_render_image("http://169.254.169.254/latest/meta-data/")
-                for forbidden in ("169.254.169.254", "allow_private_render_fetch", "Content-Type", "404"):
-                    self.assertNotIn(forbidden, ctx_meta.exception.user_message)
+                for meta_url in (
+                    "http://169.254.169.254/latest/meta-data/",
+                    "http://100.100.100.200/latest/meta-data/",
+                    "http://[::ffff:100.100.100.200]/latest/meta-data/",
+                ):
+                    with self.assertRaises(BridgeError) as ctx_meta:
+                        await priv_client.fetch_render_image(meta_url)
+                    for forbidden in ("169.254.169.254", "100.100.100.200", "allow_private_render_fetch", "Content-Type", "404"):
+                        self.assertNotIn(forbidden, ctx_meta.exception.user_message)
             finally:
                 await priv_client.close()
+
+            # RFC 6598 CGNAT address blocked when allow_private_render_fetch is False.
+            with self.assertRaises(BridgeError) as ctx_cgnat:
+                await client.fetch_render_image("http://100.64.0.1/render.png")
+            self.assertNotIn("100.64.0.1", ctx_cgnat.exception.user_message)
         finally:
             await client.close()
+
+    async def test_aiohttp_chunked_read_and_hot_timeout(self):
+        from wishing_skin import client as client_mod
+
+        class _FakeContent:
+            def __init__(self, chunks):
+                self._chunks = list(chunks)
+                self.yielded = 0
+
+            async def iter_chunked(self, size):
+                for ch in self._chunks:
+                    self.yielded += 1
+                    yield ch
+
+        class _FakeResp:
+            def __init__(self, status, chunks, headers=None):
+                self.status = status
+                self.content = _FakeContent(chunks)
+                self.headers = headers or {}
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+        class _FakeTimeout:
+            def __init__(self, total):
+                self.total = total
+
+        class _FakeAiohttp:
+            ClientTimeout = _FakeTimeout
+
+        class _FakeSession:
+            def __init__(self, resp):
+                self._resp = resp
+                self.calls = []
+
+            def post(self, url, **kwargs):
+                self.calls.append(("post", url, kwargs))
+                return self._resp
+
+            def get(self, url, **kwargs):
+                self.calls.append(("get", url, kwargs))
+                return self._resp
+
+        prev_aiohttp = client_mod.aiohttp
+        client_mod.aiohttp = _FakeAiohttp
+        try:
+            # Multi-chunk JSON response is read completely and receives updated timeout.
+            payload_bytes = json.dumps({"ok": True, "reply": "chunked-ok"}).encode("utf-8")
+            chunks = [payload_bytes[:7], payload_bytes[7:19], payload_bytes[19:]]
+            session = _FakeSession(_FakeResp(200, chunks))
+            bc = BridgeClient(parse_settings({"site_url": self.base_url, "bot_api_secret": "s", "request_timeout": 12}))
+            status, body = await bc._aiohttp_post_json(session, "https://skin.example.com/cmd", {"a": 1})
+            self.assertEqual(status, 200)
+            self.assertEqual(body, payload_bytes)
+            self.assertEqual(session.calls[-1][2]["timeout"].total, 12)
+
+            # Hot-reloaded request_timeout is forwarded immediately without recreating session.
+            bc.update_settings(parse_settings({"site_url": self.base_url, "bot_api_secret": "s", "request_timeout": 42}))
+            get_resp = _FakeResp(200, [b"abc", b"def"], headers={"Content-Type": "image/png"})
+            session._resp = get_resp
+            status, ctype, img = await bc._aiohttp_get_bytes(session, "https://skin.example.com/a.png", 10)
+            self.assertEqual((status, ctype, img), (200, "image/png", b"abcdef"))
+            self.assertEqual(session.calls[-1][2]["timeout"].total, 42)
+
+            # Oversized chunked response fails immediately without draining trailing chunks.
+            big_resp = _FakeResp(200, [b"x" * 6, b"y" * 6, b"z" * 6], headers={"Content-Type": "image/png"})
+            session._resp = big_resp
+            with self.assertRaises(BridgeError) as ctx_over:
+                await bc._aiohttp_get_bytes(session, "https://skin.example.com/big.png", 10)
+            self.assertEqual(ctx_over.exception.status, 200)
+            self.assertEqual(big_resp.content.yielded, 2)
+
+            post_big_resp = _FakeResp(200, [b"a" * (client_mod.MAX_COMMAND_RESPONSE_BYTES + 1), b"tail"])
+            session._resp = post_big_resp
+            with self.assertRaises(BridgeError) as ctx_post_over:
+                await bc._aiohttp_post_json(session, "https://skin.example.com/cmd", {"a": 1})
+            self.assertEqual(ctx_post_over.exception.status, 200)
+            self.assertEqual(post_big_resp.content.yielded, 1)
+        finally:
+            client_mod.aiohttp = prev_aiohttp
 
 
 class OfficialSpecAndPackagingTests(unittest.IsolatedAsyncioTestCase):

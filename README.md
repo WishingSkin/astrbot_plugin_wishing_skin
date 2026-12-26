@@ -2,7 +2,7 @@
 
 面向 **AstrBot v4**（`>=4.16.0,<5.0.0`）官方插件规范编写的独立桥接插件，用于对接 WishingSkin 站点内置的 `wishingskin.bot-bridge` 插件。
 
-- **遵循 AstrBot v4 官方规范**：不使用已废弃的 `@register` 装饰器，使用 `Star` 自动发现、`@filter.command_group` 指令组、`AstrBotConfig` 与 `_conf_schema.json`（含 `secret`、`obvious_hint`、`options`）。
+- **遵循 AstrBot v4 官方规范**：不使用已废弃的 `@register` 装饰器，使用 `Star` 自动发现、`@filter.command_group` 指令组、`AstrBotConfig` 与 `_conf_schema.json`（含 `secret`、`obvious_hint`、`options`）。运行环境要求 **Python 3.10+**。
 - **多平台一等支持**：安装、打包、路径与测试命令同时覆盖 **Linux / Docker**（生产推荐）、**macOS** 与 **Windows**。
 - **安全边界**：`bot_api_secret` 掩码存储且错误/日志自动脱敏；默认拦截重定向；渲染图仅允许与 `site_url` 同源或公网地址（除非显式开启 `allow_private_render_fetch`），链路本地与云元数据地址（如 `169.254.169.254`）始终拦截，体积上限 `8 MiB`。
 

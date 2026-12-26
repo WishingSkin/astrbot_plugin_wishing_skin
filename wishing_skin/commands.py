@@ -4,7 +4,7 @@ from dataclasses import dataclass
 import re
 
 CHAR_NAME_RE = re.compile(r"^[A-Za-z0-9_]{3,16}$")
-CODE_RE = re.compile(r"^[A-Za-z0-9]{4,16}$")
+CODE_RE = re.compile(r"^[A-HJ-NP-Z2-9]{8}$", re.ASCII)
 
 _HEAD_TOKENS = frozenset({"head", "avatar", "face", "头像"})
 _FULL_TOKENS = frozenset({"full", "body", "全身", "立绘"})
@@ -19,7 +19,7 @@ class ParsedRenderArgs:
 def normalize_bind_code(raw: str | None) -> str | None:
     """Validate and uppercase a one-time binding code."""
     code = str(raw or "").strip().upper()
-    if not CODE_RE.match(code):
+    if not CODE_RE.fullmatch(code):
         return None
     return code
 
