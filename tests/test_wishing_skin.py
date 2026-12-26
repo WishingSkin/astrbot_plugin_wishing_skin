@@ -21,6 +21,7 @@ from wishing_skin.client import (  # noqa: E402
     BridgeClient,
     BridgeError,
     MAX_RENDER_IMAGE_BYTES,
+    is_public_display_url,
     redact_secret,
     resolve_render_url,
 )
@@ -57,13 +58,32 @@ class _BridgeHandler(BaseHTTPRequestHandler):
                 self.wfile.write(resp)
                 return
             cmd = body.get("command")
+            if cmd == "fail500":
+                resp = json.dumps({"ok": False, "error": "panic: internal db 127.0.0.1:5432"}).encode("utf-8")
+                self.send_response(500)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(resp)))
+                self.end_headers()
+                self.wfile.write(resp)
+                return
             if cmd == "render":
                 data = {
                     "ok": True,
+                    "character": {"name": "Steve", "model": "slim"},
                     "reply": "角色 Steve 渲染图",
                     "urls": {
                         "fullRender": "/render/ok.png",
                         "headRender": "/render/head.png",
+                    },
+                }
+            elif cmd == "render404":
+                data = {
+                    "ok": True,
+                    "character": {"name": "Ghost", "model": "default"},
+                    "reply": "角色 Ghost http://127.0.0.1:8098/missing",
+                    "urls": {
+                        "fullRender": "/render/missing.png",
+                        "headRender": "/render/missing.png",
                     },
                 }
             else:
@@ -178,6 +198,24 @@ class ConfigAndCommandTests(unittest.TestCase):
         self.assertEqual(resolve_render_url("https://skin.example.com", "javascript:alert(1)"), "")
         self.assertEqual(redact_secret("token=abc123 failed", "abc123"), "token=*** failed")
 
+    def test_is_public_display_url(self):
+        for private_url in (
+            "http://127.0.0.1:8098/api/plugins/wishingskin.render-card/body?name=Steve",
+            "http://localhost:8098/body",
+            "http://10.0.0.1/body",
+            "http://wishingskin:8080/body",
+            "http://[::1]:8098/body",
+            "http://skin.local/body",
+            "http://svc.internal/body",
+            "",
+        ):
+            self.assertFalse(is_public_display_url(private_url), msg=f"expected non-public: {private_url}")
+        self.assertTrue(
+            is_public_display_url(
+                "https://skin.example.com/api/plugins/wishingskin.render-card/body?name=Steve&scale=12"
+            )
+        )
+
 
 class BridgeClientTests(unittest.IsolatedAsyncioTestCase):
     @classmethod
@@ -226,10 +264,45 @@ class BridgeClientTests(unittest.IsolatedAsyncioTestCase):
                     command="points",
                 )
             self.assertEqual(ctx.exception.status, 401)
-            self.assertNotIn(bad_secret, str(ctx.exception))
-            self.assertIn("***", str(ctx.exception))
+            for forbidden in (bad_secret, "401", "bad secret", "127.0.0.1"):
+                self.assertNotIn(forbidden, ctx.exception.user_message)
+            self.assertNotIn(bad_secret, ctx.exception.detail)
+            self.assertIn("***", ctx.exception.detail)
         finally:
             await bad_client.close()
+
+        # HTTP 500 hides upstream panic/internal host from user_message.
+        client_500 = BridgeClient(ok_cfg)
+        try:
+            with self.assertRaises(BridgeError) as ctx500:
+                await client_500.send_command(
+                    platform="qq",
+                    external_id="10001",
+                    external_name="Tester",
+                    command="fail500",
+                )
+            self.assertEqual(ctx500.exception.status, 500)
+            for forbidden in ("500", "panic", "127.0.0.1", "5432"):
+                self.assertNotIn(forbidden, ctx500.exception.user_message)
+            self.assertIn("500", ctx500.exception.detail)
+        finally:
+            await client_500.close()
+
+        # Connection refused hides host/port/errno/ssl from user_message.
+        closed_client = BridgeClient(parse_settings({"site_url": "http://127.0.0.1:1", "bot_api_secret": "s"}))
+        try:
+            with self.assertRaises(BridgeError) as ctx_conn:
+                await closed_client.send_command(
+                    platform="qq",
+                    external_id="10001",
+                    external_name="Tester",
+                    command="checkin",
+                )
+            for forbidden in ("127.0.0.1", ":1", "Connect", "ssl", "Errno"):
+                self.assertNotIn(forbidden, ctx_conn.exception.user_message)
+            self.assertTrue(bool(ctx_conn.exception.detail))
+        finally:
+            await closed_client.close()
 
     async def test_fetch_render_image_guards(self):
         client = BridgeClient(parse_settings({
@@ -242,24 +315,21 @@ class BridgeClientTests(unittest.IsolatedAsyncioTestCase):
             data = await client.fetch_render_image("/render/ok.png")
             self.assertEqual(data, TINY_PNG)
 
-            # Non-image Content-Type rejected.
-            with self.assertRaises(BridgeError):
-                await client.fetch_render_image("/render/text")
-
-            # Oversized payload (>8 MiB) rejected.
-            with self.assertRaises(BridgeError):
-                await client.fetch_render_image("/render/huge.png")
-
-            # Redirect rejected.
-            with self.assertRaises(BridgeError):
-                await client.fetch_render_image("/render/redirect")
+            # 404, non-image Content-Type, oversized (>8 MiB), redirect all sanitize user_message.
+            for bad_path in ("/render/missing.png", "/render/text", "/render/huge.png", "/render/redirect"):
+                with self.assertRaises(BridgeError) as ctx:
+                    await client.fetch_render_image(bad_path)
+                for forbidden in ("404", "169.254.169.254", "allow_private_render_fetch", "Content-Type"):
+                    self.assertNotIn(forbidden, ctx.exception.user_message)
 
             # Cross-origin loopback rejected when allow_private_render_fetch is False.
             other_origin = "http://127.0.0.1:9/render.png"
             if self.port == 9:
                 other_origin = "http://127.0.0.1:10/render.png"
-            with self.assertRaises(BridgeError):
+            with self.assertRaises(BridgeError) as ctx_priv:
                 await client.fetch_render_image(other_origin)
+            for forbidden in ("127.0.0.1", "allow_private_render_fetch", "404"):
+                self.assertNotIn(forbidden, ctx_priv.exception.user_message)
 
             # Link-local metadata always blocked even when allow_private_render_fetch is True.
             priv_client = BridgeClient(parse_settings({
@@ -268,8 +338,10 @@ class BridgeClientTests(unittest.IsolatedAsyncioTestCase):
                 "allow_private_render_fetch": True,
             }))
             try:
-                with self.assertRaises(BridgeError):
+                with self.assertRaises(BridgeError) as ctx_meta:
                     await priv_client.fetch_render_image("http://169.254.169.254/latest/meta-data/")
+                for forbidden in ("169.254.169.254", "allow_private_render_fetch", "Content-Type", "404"):
+                    self.assertNotIn(forbidden, ctx_meta.exception.user_message)
             finally:
                 await priv_client.close()
         finally:
@@ -398,6 +470,48 @@ class OfficialSpecAndPackagingTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(ev.stopped)
             self.assertEqual(results[0][0], "plain")
             self.assertIn("/ws bind", results[0][1])
+
+            # cmd_render success sends chain [Plain, Image] without leaking loopback URL.
+            server = ThreadingHTTPServer(("127.0.0.1", 0), _BridgeHandler)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                live_plugin = mod.WishingSkinPlugin(
+                    object(),
+                    {
+                        "site_url": f"http://127.0.0.1:{port}",
+                        "bot_api_secret": _BridgeHandler.secret,
+                        "send_render_image": True,
+                    },
+                )
+                await live_plugin.initialize()
+                ev_ok = _FakeEvent()
+                res_ok = [item async for item in live_plugin.cmd_render(ev_ok, "Steve", "full")]
+                self.assertEqual(res_ok[0][0], "chain")
+                plain_part, img_part = res_ok[0][1]
+                self.assertNotIn("127.0.0.1", plain_part.text)
+                self.assertEqual(img_part.data, TINY_PNG)
+
+                # cmd_render 404 fallback omits HTTP 404 and loopback URL.
+                async def _mock_render_404(event, command, args=None):
+                    return {
+                        "ok": True,
+                        "character": {"name": "Ghost", "model": "default"},
+                        "urls": {"fullRender": "/render/missing.png", "headRender": "/render/missing.png"},
+                    }
+
+                live_plugin._invoke_bridge = _mock_render_404
+                ev_404 = _FakeEvent()
+                res_404 = [item async for item in live_plugin.cmd_render(ev_404, "Ghost", "full")]
+                self.assertEqual(res_404[0][0], "plain")
+                self.assertNotIn("404", res_404[0][1])
+                self.assertNotIn("127.0.0.1", res_404[0][1])
+                await live_plugin.terminate()
+            finally:
+                server.shutdown()
+                server.server_close()
+
             await plugin.terminate()
         finally:
             for k, old in prev.items():

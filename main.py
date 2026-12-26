@@ -9,7 +9,7 @@ import astrbot.api.message_components as Comp
 from astrbot.api.star import Context, Star
 
 if __package__:
-    from .wishing_skin.client import BridgeClient, BridgeError, redact_secret, resolve_render_url
+    from .wishing_skin.client import BridgeClient, BridgeError, is_public_display_url, redact_secret, resolve_render_url
     from .wishing_skin.commands import format_help_text, normalize_bind_code, parse_render_args
     from .wishing_skin.config import parse_settings
     from .wishing_skin.platform import map_platform_name
@@ -17,7 +17,7 @@ else:
     _PLUGIN_DIR = str(Path(__file__).resolve().parent)
     if _PLUGIN_DIR not in sys.path:
         sys.path.insert(0, _PLUGIN_DIR)
-    from wishing_skin.client import BridgeClient, BridgeError, redact_secret, resolve_render_url
+    from wishing_skin.client import BridgeClient, BridgeError, is_public_display_url, redact_secret, resolve_render_url
     from wishing_skin.commands import format_help_text, normalize_bind_code, parse_render_args
     from wishing_skin.config import parse_settings
     from wishing_skin.platform import map_platform_name
@@ -65,7 +65,8 @@ class WishingSkinPlugin(Star):
         settings = self._refresh_settings()
         cfg_err = settings.validate()
         if cfg_err:
-            return cfg_err
+            logger.warning("[WishingSkin] 插件配置尚不完整：%s", cfg_err)
+            return "皮肤站桥接插件尚未完成配置，请联系机器人管理员。"
 
         platform = self._resolve_platform(event)
         if not platform:
@@ -85,9 +86,13 @@ class WishingSkinPlugin(Star):
                 args=args,
             )
         except BridgeError as exc:
-            safe_msg = redact_secret(str(exc), settings.bot_api_secret)
-            logger.warning("[WishingSkin] 命令 %s 调用失败：%s", command, safe_msg)
-            return safe_msg
+            safe_detail = redact_secret(exc.detail, settings.bot_api_secret)
+            logger.warning("[WishingSkin] 命令 %s 调用失败：%s", command, safe_detail)
+            return exc.user_message
+        except Exception as exc:
+            safe_detail = redact_secret(f"{type(exc).__name__}: {exc}", settings.bot_api_secret)
+            logger.warning("[WishingSkin] 命令 %s 发生未预期异常：%s", command, safe_detail)
+            return "请求处理失败，请稍后再试。"
 
     @filter.command_group("ws", alias={"皮肤站"})
     def ws(self):
@@ -169,20 +174,34 @@ class WishingSkinPlugin(Star):
             yield event.plain_result(res)
             return
 
+        ch = res.get("character") if isinstance(res.get("character"), dict) else {}
+        model_label = "纤细手臂" if str(ch.get("model") or "").strip().lower() == "slim" else "经典手臂"
+        caption = f"角色 {parsed.char_name}（{model_label}）"
+
         urls = res.get("urls") if isinstance(res.get("urls"), dict) else {}
         url_key = "headRender" if parsed.view == "head" else "fullRender"
         render_url = resolve_render_url(settings.site_url, urls.get(url_key))
-        reply_text = str(res.get("reply") or f"角色 {parsed.char_name} 查询成功。")
 
         if settings.send_render_image and render_url:
             try:
                 img_bytes = await self._client.fetch_render_image(render_url)
-                yield event.chain_result([Comp.Plain(reply_text), Comp.Image.fromBytes(img_bytes)])
+                yield event.chain_result([Comp.Plain(caption), Comp.Image.fromBytes(img_bytes)])
                 return
             except BridgeError as exc:
-                safe_msg = redact_secret(str(exc), settings.bot_api_secret)
-                logger.warning("[WishingSkin] 拉取渲染图失败，已降级为文本链接：%s", safe_msg)
-                yield event.plain_result(f"{reply_text}\n（渲染图直发失败，已保留链接：{safe_msg}）")
+                safe_detail = redact_secret(exc.detail, settings.bot_api_secret)
+                logger.warning("[WishingSkin] 拉取渲染图失败：%s", safe_detail)
+                if is_public_display_url(render_url):
+                    yield event.plain_result(f"{caption}\n暂未能直接发送渲染图，可点击查看：{render_url}")
+                else:
+                    yield event.plain_result(f"{caption}\n暂未能生成角色渲染图，请稍后再试或联系管理员。")
+                return
+            except Exception as exc:
+                safe_detail = redact_secret(f"{type(exc).__name__}: {exc}", settings.bot_api_secret)
+                logger.warning("[WishingSkin] 拉取渲染图发生未预期异常：%s", safe_detail)
+                yield event.plain_result(f"{caption}\n暂未能生成角色渲染图，请稍后再试或联系管理员。")
                 return
 
-        yield event.plain_result(reply_text)
+        if is_public_display_url(render_url):
+            yield event.plain_result(f"{caption}\n渲染图链接：{render_url}")
+        else:
+            yield event.plain_result(f"{caption}\n当前未启用渲染图直发，请联系管理员。")

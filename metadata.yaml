@@ -1,7 +1,7 @@
 name: astrbot_plugin_wishing_skin
 display_name: WishingSkin 皮肤站桥接
 author: WishingSkin
-version: "0.1.0"
+version: "0.1.1"
 short_desc: 连接 WishingSkin 皮肤站的群聊绑定、签到、积分查询与角色立绘插件
 desc: 遵循 AstrBot v4 官方规范，对接 WishingSkin 官方插件 wishingskin.bot-bridge，提供 /ws（别名 /皮肤站）系列指令：一次性绑定码绑定、每日签到、积分与资料查询、角色 3D 全身/头像立绘渲染图发送及解绑。支持 Linux / Docker / macOS / Windows 全平台部署。
 repo: https://github.com/WishingSkin/astrbot_plugin_wishing_skin

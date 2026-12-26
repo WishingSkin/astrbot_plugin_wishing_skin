@@ -4,6 +4,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import re
 import socket
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -22,18 +23,39 @@ MAX_RENDER_IMAGE_BYTES = 8 * 1024 * 1024
 
 _LOGGER = logging.getLogger(__name__)
 
+MSG_NOT_CONFIGURED = "皮肤站桥接插件尚未完成配置，请联系机器人管理员。"
+MSG_TIMEOUT = "皮肤站响应超时，请稍后再试。"
+MSG_CONNECT_FAILED = "暂时无法连接到皮肤站服务，请稍后再试或联系管理员。"
+MSG_BAD_CONFIG = "皮肤站接口配置异常，请联系管理员。"
+MSG_BAD_RESPONSE = "皮肤站返回了异常响应，请稍后再试。"
+MSG_UNAVAILABLE_OR_AUTH = "皮肤站服务暂不可用或鉴权异常，请联系管理员。"
+MSG_ACTION_UNAVAILABLE = "当前操作暂不可用，请检查指令或稍后再试。"
+MSG_RENDER_FETCH_FAILED = "暂时无法获取角色渲染图，请稍后再试。"
+
+_UNSAFE_CHAT_RE = re.compile(
+    r"(?i)("
+    r"127\.0\.0\.1|localhost|0\.0\.0\.0|::1"
+    r"|https?://|ssl:|connect\s+call\s+failed|connection\s+(?:refused|reset|error)|errno"
+    r"|traceback|host\s+api|allow_private_render_fetch|content-type"
+    r"|bot_api_secret|site_url|plugin_id|sk-[a-z0-9_-]{6,}"
+    r"|\b\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}\b"
+    r")"
+)
+
 
 class BridgeError(RuntimeError):
-    """Sanitized error returned to chat users or logs."""
+    """Error separating safe chat user_message from server-only detail."""
 
-    def __init__(self, message: str, status: int = 0) -> None:
-        super().__init__(message)
+    def __init__(self, user_message: str, *, detail: str = "", status: int = 0) -> None:
+        super().__init__(detail or user_message)
+        self.user_message = user_message
+        self.detail = detail or user_message
         self.status = status
 
 
 class _NoRedirectHandler(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise HTTPError(req.full_url, code, f"重定向已拦截（HTTP {code}）", headers, fp)
+        raise HTTPError(req.full_url, code, f"blocked redirect HTTP {code}", headers, fp)
 
 
 def redact_secret(text: str, *secrets: str) -> str:
@@ -44,6 +66,23 @@ def redact_secret(text: str, *secrets: str) -> str:
         if s:
             out = out.replace(s, "***")
     return out
+
+
+def _is_safe_chat_text(text: str) -> bool:
+    s = str(text or "").strip()
+    if not s or len(s) > 280:
+        return False
+    return _UNSAFE_CHAT_RE.search(s) is None
+
+
+def sanitize_user_reply(raw: Any, *secrets: str, fallback: str = MSG_ACTION_UNAVAILABLE) -> str:
+    """Return raw text only if it contains no secrets or internal host/debug details."""
+    if raw is None:
+        return fallback
+    cleaned = redact_secret(str(raw), *secrets).strip()
+    if "***" in cleaned or not _is_safe_chat_text(cleaned):
+        return fallback
+    return cleaned
 
 
 def resolve_render_url(site_url: str, raw_url: str | None) -> str:
@@ -57,18 +96,6 @@ def resolve_render_url(site_url: str, raw_url: str | None) -> str:
     if candidate.startswith("/"):
         return urljoin(site_url.rstrip("/") + "/", candidate.lstrip("/"))
     return ""
-
-
-def _same_origin(url_a: str, url_b: str) -> bool:
-    pa = urlparse(url_a)
-    pb = urlparse(url_b)
-    if pa.scheme.lower() != pb.scheme.lower():
-        return False
-    if (pa.hostname or "").lower() != (pb.hostname or "").lower():
-        return False
-    port_a = pa.port or (443 if pa.scheme.lower() == "https" else 80)
-    port_b = pb.port or (443 if pb.scheme.lower() == "https" else 80)
-    return port_a == port_b
 
 
 def _is_always_blocked_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
@@ -90,16 +117,48 @@ def _is_non_public_ip(addr: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bo
     )
 
 
+def is_public_display_url(raw_url: str | None) -> bool:
+    """Return True only for URLs safe to display publicly in chat messages."""
+    candidate = str(raw_url or "").strip()
+    if not candidate:
+        return False
+    parsed = urlparse(candidate)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    host = parsed.hostname.strip().lower().rstrip(".")
+    if not host or host == "localhost" or host.endswith(".local") or host.endswith(".internal"):
+        return False
+    try:
+        ip_addr = ipaddress.ip_address(host)
+    except ValueError:
+        # Reject single-label internal service names like Docker hostname "wishingskin".
+        return "." in host
+    return not _is_non_public_ip(ip_addr)
+
+
+def _same_origin(url_a: str, url_b: str) -> bool:
+    pa = urlparse(url_a)
+    pb = urlparse(url_b)
+    if pa.scheme.lower() != pb.scheme.lower():
+        return False
+    if (pa.hostname or "").lower() != (pb.hostname or "").lower():
+        return False
+    port_a = pa.port or (443 if pa.scheme.lower() == "https" else 80)
+    port_b = pb.port or (443 if pb.scheme.lower() == "https" else 80)
+    return port_a == port_b
+
+
 def _validate_render_target(target_url: str, site_url: str, allow_private: bool) -> None:
     parsed = urlparse(target_url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        raise BridgeError("渲染图地址无效")
+        raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="invalid render target URL")
     host = parsed.hostname
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
     if _same_origin(target_url, site_url):
         # Still guard against link-local metadata even if someone misconfigures site_url.
-        _check_resolved_ips(host, parsed.port or (443 if parsed.scheme == "https" else 80), allow_private=True)
+        _check_resolved_ips(host, port, allow_private=True)
         return
-    _check_resolved_ips(host, parsed.port or (443 if parsed.scheme == "https" else 80), allow_private=allow_private)
+    _check_resolved_ips(host, port, allow_private=allow_private)
 
 
 def _check_resolved_ips(host: str, port: int, *, allow_private: bool) -> None:
@@ -110,7 +169,7 @@ def _check_resolved_ips(host: str, port: int, *, allow_private: bool) -> None:
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError as exc:
-            raise BridgeError(f"无法解析渲染图主机地址：{exc}") from exc
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"DNS resolution failed: {exc}") from exc
         for info in infos:
             sockaddr = info[4]
             if sockaddr:
@@ -119,12 +178,15 @@ def _check_resolved_ips(host: str, port: int, *, allow_private: bool) -> None:
                 except ValueError:
                     continue
     if not ips:
-        raise BridgeError("未解析到可用的渲染图主机 IP")
+        raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="no IP resolved for render host")
     for ip_addr in ips:
         if _is_always_blocked_ip(ip_addr):
-            raise BridgeError("已拦截不安全的渲染图目标地址（链路本地/组播/未指定 IP）")
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"blocked unsafe render IP: {ip_addr}")
         if not allow_private and _is_non_public_ip(ip_addr):
-            raise BridgeError("渲染图地址指向内网/回环 IP；如确需访问，请在配置中开启 allow_private_render_fetch")
+            raise BridgeError(
+                MSG_RENDER_FETCH_FAILED,
+                detail=f"blocked non-public render IP {ip_addr} (allow_private_render_fetch=false)",
+            )
 
 
 class BridgeClient:
@@ -165,7 +227,7 @@ class BridgeClient:
     ) -> dict[str, Any]:
         err_msg = self._settings.validate()
         if err_msg:
-            raise BridgeError(err_msg)
+            raise BridgeError(MSG_NOT_CONFIGURED, detail=err_msg)
 
         payload: dict[str, Any] = {
             "secret": self._settings.bot_api_secret,
@@ -187,10 +249,11 @@ class BridgeClient:
         except BridgeError:
             raise
         except asyncio.TimeoutError as exc:
-            raise BridgeError("请求 WishingSkin 站点超时，请稍后重试。") from exc
+            raise BridgeError(MSG_TIMEOUT, detail="request timed out") from exc
         except Exception as exc:
             raise BridgeError(
-                redact_secret(f"无法连接 WishingSkin 站点：{exc}", secret)
+                MSG_CONNECT_FAILED,
+                detail=redact_secret(f"{type(exc).__name__}: {exc}", secret),
             ) from exc
 
         try:
@@ -201,17 +264,25 @@ class BridgeClient:
             data = {}
 
         if status >= 400:
-            reply_or_err = data.get("reply") or data.get("error") or f"站点返回 HTTP {status}"
-            raise BridgeError(redact_secret(str(reply_or_err), secret), status=status)
+            raw_err = redact_secret(str(data.get("reply") or data.get("error") or ""), secret)
+            detail = redact_secret(f"HTTP {status}: {raw_err or 'empty error body'}", secret)
+            if status in (400, 403, 404, 409):
+                safe_msg = sanitize_user_reply(
+                    data.get("reply"),
+                    secret,
+                    fallback=sanitize_user_reply(data.get("error"), secret, fallback=MSG_ACTION_UNAVAILABLE),
+                )
+                raise BridgeError(safe_msg, detail=detail, status=status)
+            raise BridgeError(MSG_UNAVAILABLE_OR_AUTH, detail=detail, status=status)
         if not data:
-            raise BridgeError(f"站点返回了无效响应（HTTP {status}）", status=status)
+            raise BridgeError(MSG_BAD_RESPONSE, detail=f"HTTP {status}: empty or invalid JSON body", status=status)
         return data
 
     async def fetch_render_image(self, raw_url: str | None) -> bytes:
         """Download a character render PNG with SSRF, content-type, and 8 MiB caps."""
         target_url = resolve_render_url(self._settings.site_url, raw_url)
         if not target_url:
-            raise BridgeError("渲染图链接为空")
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="empty render URL")
 
         await asyncio.to_thread(
             _validate_render_target,
@@ -232,16 +303,19 @@ class BridgeClient:
         except BridgeError:
             raise
         except asyncio.TimeoutError as exc:
-            raise BridgeError("拉取渲染图超时") from exc
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="render fetch timed out") from exc
         except Exception as exc:
-            raise BridgeError(redact_secret(f"拉取渲染图失败：{exc}", secret)) from exc
+            raise BridgeError(
+                MSG_RENDER_FETCH_FAILED,
+                detail=redact_secret(f"{type(exc).__name__}: {exc}", secret),
+            ) from exc
 
         if status != 200:
-            raise BridgeError(f"渲染图接口返回 HTTP {status}", status=status)
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"render HTTP {status}", status=status)
         if not content_type.lower().startswith("image/"):
-            raise BridgeError(f"渲染图返回了非图片类型：{content_type or 'unknown'}")
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"non-image Content-Type: {content_type or 'unknown'}")
         if not body:
-            raise BridgeError("渲染图内容为空")
+            raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="empty render image body")
         return body
 
     async def _aiohttp_post_json(self, session: Any, url: str, payload: dict[str, Any]) -> tuple[int, bytes]:
@@ -252,22 +326,22 @@ class BridgeClient:
             allow_redirects=False,
         ) as resp:
             if 300 <= resp.status < 400:
-                raise BridgeError(f"已拦截重定向响应（HTTP {resp.status}），请检查 site_url 是否正确", status=resp.status)
+                raise BridgeError(MSG_BAD_CONFIG, detail=f"blocked redirect HTTP {resp.status}", status=resp.status)
             body = await resp.content.read(MAX_COMMAND_RESPONSE_BYTES + 1)
             if len(body) > MAX_COMMAND_RESPONSE_BYTES:
-                raise BridgeError("站点响应体过大", status=resp.status)
+                raise BridgeError(MSG_BAD_RESPONSE, detail="command response exceeded size limit", status=resp.status)
             return resp.status, body
 
     async def _aiohttp_get_bytes(self, session: Any, url: str, limit: int) -> tuple[int, str, bytes]:
         async with session.get(url, allow_redirects=False) as resp:
             if 300 <= resp.status < 400:
-                raise BridgeError(f"已拦截渲染图重定向响应（HTTP {resp.status}）", status=resp.status)
+                raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"blocked render redirect HTTP {resp.status}", status=resp.status)
             ctype = resp.headers.get("Content-Type", "")
             buf = bytearray()
             async for chunk in resp.content.iter_chunked(65536):
                 buf.extend(chunk)
                 if len(buf) > limit:
-                    raise BridgeError("渲染图体积超出 8 MiB 上限")
+                    raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="render image exceeded 8 MiB limit")
             return resp.status, ctype, bytes(buf)
 
     def _urllib_post_json(self, url: str, payload: dict[str, Any]) -> tuple[int, bytes]:
@@ -281,18 +355,21 @@ class BridgeClient:
             with self._opener.open(req, timeout=self._settings.request_timeout) as resp:
                 raw = resp.read(MAX_COMMAND_RESPONSE_BYTES + 1)
                 if len(raw) > MAX_COMMAND_RESPONSE_BYTES:
-                    raise BridgeError("站点响应体过大", status=resp.status)
+                    raise BridgeError(MSG_BAD_RESPONSE, detail="command response exceeded size limit", status=resp.status)
                 return resp.status, raw
         except HTTPError as exc:
             try:
                 if 300 <= exc.code < 400:
-                    raise BridgeError(f"已拦截重定向响应（HTTP {exc.code}），请检查 site_url 是否正确", status=exc.code) from exc
+                    raise BridgeError(MSG_BAD_CONFIG, detail=f"blocked redirect HTTP {exc.code}", status=exc.code) from exc
                 raw = exc.read(MAX_COMMAND_RESPONSE_BYTES) if exc.fp else b""
                 return exc.code, raw
             finally:
                 exc.close()
         except URLError as exc:
-            raise BridgeError(redact_secret(f"网络请求失败：{exc.reason}", self._settings.bot_api_secret)) from exc
+            raise BridgeError(
+                MSG_CONNECT_FAILED,
+                detail=redact_secret(f"URLError: {exc.reason}", self._settings.bot_api_secret),
+            ) from exc
 
     def _urllib_get_bytes(self, url: str, limit: int) -> tuple[int, str, bytes]:
         req = Request(url, headers={"Accept": "image/*"}, method="GET")
@@ -301,15 +378,18 @@ class BridgeClient:
                 ctype = resp.headers.get("Content-Type", "")
                 raw = resp.read(limit + 1)
                 if len(raw) > limit:
-                    raise BridgeError("渲染图体积超出 8 MiB 上限")
+                    raise BridgeError(MSG_RENDER_FETCH_FAILED, detail="render image exceeded 8 MiB limit")
                 return resp.status, ctype, raw
         except HTTPError as exc:
             try:
                 if 300 <= exc.code < 400:
-                    raise BridgeError(f"已拦截渲染图重定向响应（HTTP {exc.code}）", status=exc.code) from exc
+                    raise BridgeError(MSG_RENDER_FETCH_FAILED, detail=f"blocked render redirect HTTP {exc.code}", status=exc.code) from exc
                 _LOGGER.debug("render image HTTP error %s", exc.code)
                 return exc.code, "", b""
             finally:
                 exc.close()
         except URLError as exc:
-            raise BridgeError(redact_secret(f"渲染图下载失败：{exc.reason}", self._settings.bot_api_secret)) from exc
+            raise BridgeError(
+                MSG_RENDER_FETCH_FAILED,
+                detail=redact_secret(f"URLError: {exc.reason}", self._settings.bot_api_secret),
+            ) from exc
