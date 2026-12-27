@@ -18,7 +18,7 @@
 
 | AstrBot 适配器 | 映射平台标识 | 说明 |
 | --- | --- | --- |
-| `aiocqhttp` | `qq` | OneBot v11（Snowluma / NapCat 等）反向 WS |
+| `aiocqhttp` | `qq` | 标准 OneBot v11 协议（反向 / 正向 WebSocket，兼容任意符合 OneBot v11 规范的实现） |
 | `qq_official` / `qq_official_webhook` | `qq` | QQ 官方机器人 |
 | `discord` | `discord` | Discord 机器人 |
 | `kook` | `kook` | KOOK 机器人 |
@@ -99,10 +99,12 @@ https://github.com/WishingSkin/astrbot_plugin_wishing_skin
 - 与 WishingSkin 在同一 Docker 网络：填写服务名，如 `http://wishingskin:8080`。
 - WishingSkin 在宿主机：填写 `http://host.docker.internal:8080`（Linux Docker 需添加 `--add-host=host.docker.internal:host-gateway`）或使用站点公网 HTTPS 地址。
 
-## Snowluma + AstrBot 联调清单
+## OneBot v11 + AstrBot 联调清单
 
-1. **连接适配器**：在 AstrBot WebUI「消息平台」启用 **OneBot v11 (`aiocqhttp`)** 反向 WebSocket（默认端口 `6199`），在 Snowluma 侧配置反向 WS 指向 `ws://<AstrBot地址>:6199/ws`（若设 token 两端保持一致），确认日志出现 `aiocqhttp(OneBot v11) adapter connected.`。
-2. **配置双向密钥**：在 WishingSkin 后台「群聊机器人桥接」设置 `bot_api_secret`（可选同时配置 Snowluma HTTP 推送地址与群号）；在 AstrBot 插件面板填入相同的 `site_url` 与 `bot_api_secret`。
+本插件仅调用 AstrBot 通用消息平台接口（`aiocqhttp` 等标准适配器），不依赖任何特定协议端私有接口，适用于任意符合 OneBot v11 规范的实现。
+
+1. **连接适配器**：在 AstrBot WebUI「消息平台」启用 **OneBot v11 (`aiocqhttp`)** 反向 WebSocket（默认端口 `6199`），在 OneBot v11 实现侧配置反向 WS 指向 `ws://<AstrBot地址>:6199/ws`（若设 `access_token` 两端保持一致），确认日志出现 `aiocqhttp(OneBot v11) adapter connected.`。
+2. **配置双向密钥**：在 WishingSkin 后台「群聊机器人桥接」设置 `bot_api_secret`（可选同时配置 OneBot v11 HTTP API 推送地址与群号）；在 AstrBot 插件面板填入相同的 `site_url` 与 `bot_api_secret`。
 3. **验证流程**：
    - 在 WishingSkin「工具箱 → 群聊机器人绑定」生成 8 位绑定码；
    - 群聊/私聊发送 `/ws bind <绑定码>`（或 `/皮肤站 绑定 <绑定码>`）；

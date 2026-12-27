@@ -169,7 +169,7 @@ class ConfigAndCommandTests(unittest.TestCase):
         )
 
     def test_platform_mapping(self):
-        for raw in ("aiocqhttp", "qq_official", "qq_official_webhook", "snowluma", "napcat", "QQ"):
+        for raw in ("aiocqhttp", "qq_official", "qq_official_webhook", "onebot", "onebot_v11", "QQ"):
             self.assertEqual(map_platform_name(raw), "qq")
         self.assertEqual(map_platform_name("discord"), "discord")
         self.assertEqual(map_platform_name("KOOK"), "kook")

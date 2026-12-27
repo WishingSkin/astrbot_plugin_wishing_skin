@@ -6,8 +6,6 @@ _QQ_ADAPTERS = frozenset({
     "qq_official_webhook",
     "onebot",
     "onebot_v11",
-    "napcat",
-    "snowluma",
     "qq",
 })
 
