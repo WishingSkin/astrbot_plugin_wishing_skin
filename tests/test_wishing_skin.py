@@ -640,7 +640,9 @@ class OfficialSpecAndPackagingTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("astrbot_plugin_wishing_skin/metadata.yaml", names)
             self.assertIn("astrbot_plugin_wishing_skin/_conf_schema.json", names)
             self.assertIn("astrbot_plugin_wishing_skin/wishing_skin/client.py", names)
-            self.assertFalse(any("tests/" in n or "scripts/" in n or "__pycache__" in n for n in names))
+            self.assertIn("astrbot_plugin_wishing_skin/LICENSE", names)
+            self.assertIn("astrbot_plugin_wishing_skin/NOTICE", names)
+            self.assertFalse(any("tests/" in n or "scripts/" in n or ".github/" in n or "__pycache__" in n for n in names))
 
 
 if __name__ == "__main__":

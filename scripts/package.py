@@ -15,6 +15,8 @@ ROOT_FILES = (
     "_conf_schema.json",
     "requirements.txt",
     "README.md",
+    "LICENSE",
+    "NOTICE",
 )
 
 

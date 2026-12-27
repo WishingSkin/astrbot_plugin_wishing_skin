@@ -1,5 +1,13 @@
 # WishingSkin AstrBot v4 桥接插件 (`astrbot_plugin_wishing_skin`)
 
+<p>
+  <a href="https://github.com/WishingSkin/astrbot_plugin_wishing_skin/releases"><img src="https://img.shields.io/github/v/release/WishingSkin/astrbot_plugin_wishing_skin" alt="Release" /></a>
+  <a href="https://github.com/WishingSkin/astrbot_plugin_wishing_skin/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WishingSkin/astrbot_plugin_wishing_skin/ci.yml?label=CI" alt="CI" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue" alt="License: Apache-2.0" /></a>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776AB" alt="Python 3.10+" />
+  <img src="https://img.shields.io/badge/AstrBot-v4-7B61FF" alt="AstrBot v4" />
+</p>
+
 面向 **AstrBot v4**（`>=4.16.0,<5.0.0`）官方插件规范编写的独立桥接插件，用于对接 WishingSkin 站点内置的 `wishingskin.bot-bridge` 插件。
 
 - **遵循 AstrBot v4 官方规范**：不使用已废弃的 `@register` 装饰器，使用 `Star` 自动发现、`@filter.command_group` 指令组、`AstrBotConfig` 与 `_conf_schema.json`（含 `secret`、`obvious_hint`、`options`）。运行环境要求 **Python 3.10+**。
@@ -33,9 +41,17 @@
 
 ## 安装方式
 
-### 方式一：AstrBot WebUI 上传 ZIP（全平台通用）
+### 方式一：AstrBot WebUI 通过 GitHub 地址直接安装（推荐）
 
-1. 先打包插件生成 `dist/astrbot_plugin_wishing_skin.zip`：
+登录 AstrBot WebUI → **插件管理** → **从 GitHub 安装**，填入仓库地址：
+
+```text
+https://github.com/WishingSkin/astrbot_plugin_wishing_skin
+```
+
+### 方式二：AstrBot WebUI 上传 ZIP（全平台通用）
+
+1. 直接从 [GitHub Releases](https://github.com/WishingSkin/astrbot_plugin_wishing_skin/releases) 下载 `astrbot_plugin_wishing_skin.zip`（附 `SHA256SUMS.txt`），或在源码目录自行打包：
    - **Linux / macOS**：
      ```bash
      python3 scripts/package.py
@@ -44,10 +60,10 @@
      ```powershell
      python scripts/package.py
      ```
-2. 登录 AstrBot WebUI → **插件管理** → **上传插件压缩包** → 选择 `dist/astrbot_plugin_wishing_skin.zip`。
+2. 登录 AstrBot WebUI → **插件管理** → **上传插件压缩包** → 选择 `astrbot_plugin_wishing_skin.zip`。
 3. 启用后在插件配置面板填写参数（见下文「配置项」）。
 
-### 方式二：放入 AstrBot `data/plugins/` 目录
+### 方式三：放入 AstrBot `data/plugins/` 目录
 
 - **Linux（Docker / 宿主机部署，生产推荐）**：
   ```bash
@@ -106,3 +122,10 @@
   python -m unittest discover -s tests -v
   python scripts/package.py
   ```
+
+## 授权协议
+
+`astrbot_plugin_wishing_skin` 的源代码采用 [Apache License 2.0](./LICENSE) 协议开源（Copyright (c) 2026 Kyan (Kyanetwork)）。
+
+- **署名要求**：再分发或基于本项目进行修改时，请保留 [`NOTICE`](./NOTICE) 文件。
+- **品牌与核心资产**：WishingSkin 项目名称、Logo 及官方品牌资产不包含在 Apache-2.0 授权范围内，详见 [`ASSET-POLICY.md`](https://github.com/WishingSkin/WishingSkin/blob/master/ASSET-POLICY.md)。

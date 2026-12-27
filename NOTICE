@@ -1,0 +1,37 @@
+astrbot_plugin_wishing_skin
+Copyright (c) 2026 Kyan (Kyanetwork) <service@kyanet.work>
+Chinese Author Name: 清安 (Kyan / Kyanetwork)
+
+Original Repository: https://github.com/WishingSkin/astrbot_plugin_wishing_skin
+License: Apache-2.0
+
+------------------------------------------------------------------------------
+ATTRIBUTION & THIRD-PARTY NOTICE REQUIREMENT
+------------------------------------------------------------------------------
+This software includes or is derived from astrbot_plugin_wishing_skin,
+created and maintained by Kyan (清安 / Kyanetwork).
+
+If you redistribute, package, publicly deploy, or create derivative works
+based on this project:
+  1. Keep this NOTICE file and the accompanying LICENSE file intact.
+  2. Include the attribution below in your Third-Party Notices, legal/credits
+     documentation, and (for apps, plugins, web UIs, or CLI tools) a visible
+     user-facing location such as an "About" screen, README credits, or CLI
+     help/version output:
+
+       Based on astrbot_plugin_wishing_skin by Kyan (Kyanetwork)
+       Source: https://github.com/WishingSkin/astrbot_plugin_wishing_skin
+       License: Apache-2.0
+
+  3. Do not use the "WishingSkin" name, logo, or official brand visuals to
+     imply endorsement or represent a modified public release as official.
+     See: https://github.com/WishingSkin/WishingSkin/blob/master/ASSET-POLICY.md
+
+------------------------------------------------------------------------------
+MODIFICATION NOTICE (FOR DERIVATIVE WORKS — FILL IN IF MODIFIED)
+------------------------------------------------------------------------------
+Modified by: <YOUR_NAME_OR_ORG>
+Date: <YYYY-MM-DD>
+Summary of changes:
+  - <Describe key modifications clearly so recipients can distinguish your
+    changes from the original upstream project.>
